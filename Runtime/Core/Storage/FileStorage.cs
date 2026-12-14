@@ -59,7 +59,7 @@ namespace GotoCore.Storage
         {
             var path = PrepareWrite(relativePath);
             // Write to a temp file first so a crash cannot leave a half-written save.
-            var temp = path + ".tmp";
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(temp, text ?? string.Empty, Utf8);
             ReplaceFile(temp, path);
         }
@@ -74,7 +74,7 @@ namespace GotoCore.Storage
         public void WriteBytes(string relativePath, byte[] bytes)
         {
             var path = PrepareWrite(relativePath);
-            var temp = path + ".tmp";
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllBytes(temp, bytes ?? Array.Empty<byte>());
             ReplaceFile(temp, path);
         }
@@ -130,10 +130,11 @@ namespace GotoCore.Storage
             return path;
         }
 
+        // File.Replace keeps the destination until the new file is in place; deleting first lost it on failure.
         private static void ReplaceFile(string source, string destination)
         {
-            if (File.Exists(destination)) File.Delete(destination);
-            File.Move(source, destination);
+            if (File.Exists(destination)) File.Replace(source, destination, null);
+            else File.Move(source, destination);
         }
     }
 }
