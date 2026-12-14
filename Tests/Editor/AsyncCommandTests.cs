@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,8 +19,8 @@ namespace GotoCore.Tests
 
         private sealed class DoubleCommand : IAsyncCommand<Work>
         {
-            private readonly List<int> _results;
-            public DoubleCommand(List<int> results) => _results = results;
+            private readonly ConcurrentBag<int> _results;
+            public DoubleCommand(ConcurrentBag<int> results) => _results = results;
 
             public async Task ExecuteAsync(Work message, CancellationToken cancellationToken)
             {
@@ -32,7 +33,7 @@ namespace GotoCore.Tests
         public async Task MapAsync_RunsCommandForEachMessage()
         {
             var bus = new MessageBus();
-            var results = new List<int>();
+            var results = new ConcurrentBag<int>();
             var map = new CommandMap(bus, _ => new DoubleCommand(results)).MapAsync<Work, DoubleCommand>();
 
             bus.Publish(new Work(1));
