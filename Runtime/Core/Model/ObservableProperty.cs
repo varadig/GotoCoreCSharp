@@ -62,10 +62,10 @@ namespace GotoCore.Model
 
         private void Notify()
         {
-            var value = _value;
+            // Read the current value per listener: a listener may set the property while we notify.
             foreach (var listener in _listeners.ToArray())
                 if (listener.IsActive)
-                    listener.Callback(value);
+                    listener.Callback(_value);
         }
 
         private sealed class Listener : IDisposable
