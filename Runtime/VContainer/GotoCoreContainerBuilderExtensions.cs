@@ -123,7 +123,7 @@ namespace GotoCore.DI
         [UnityEngine.Scripting.Preserve]
         public AsyncCommandBinding(ISubscriber subscriber, IObjectResolver resolver, ILog log)
         {
-            _map = new CommandMap(subscriber, type => resolver.Resolve(type), e => log.Error("Async command " + typeof(TCommand).Name + " failed.", e));
+            _map = new CommandMap(subscriber, type => resolver.Resolve(type), log);
         }
 
         public void Initialize() => _map.MapAsync<TMessage, TCommand>();
