@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using GotoCore.Logging;
 using GotoCore.Messaging;
 
 namespace GotoCore.Commands
@@ -33,18 +34,18 @@ namespace GotoCore.Commands
     {
         private readonly ISubscriber _subscriber;
         private readonly Func<Type, object> _factory;
-        private readonly Action<Exception> _asyncErrorHandler;
+        private readonly ILog _log;
         private readonly DisposableBag _bindings = new DisposableBag();
         private readonly CancellationTokenSource _cancellation = new CancellationTokenSource();
 
         /// <param name="subscriber">The bus the commands listen on.</param>
         /// <param name="factory">Creates a command instance from its type (e.g. <c>type =&gt; container.Resolve(type)</c>).</param>
-        /// <param name="asyncErrorHandler">Receives exceptions thrown by <see cref="IAsyncCommand{TMessage}"/>s, which cannot be rethrown to the publisher. Defaults to <c>Debug.WriteLine</c>.</param>
-        public CommandMap(ISubscriber subscriber, Func<Type, object> factory, Action<Exception> asyncErrorHandler = null)
+        /// <param name="log">Receives exceptions thrown by <see cref="IAsyncCommand{TMessage}"/>s, which cannot be rethrown to the publisher. Required by <see cref="MapAsync{TMessage,TCommand}()"/>.</param>
+        public CommandMap(ISubscriber subscriber, Func<Type, object> factory, ILog log = null)
         {
             _subscriber = subscriber ?? throw new ArgumentNullException(nameof(subscriber));
             _factory = factory ?? throw new ArgumentNullException(nameof(factory));
-            _asyncErrorHandler = asyncErrorHandler ?? (e => System.Diagnostics.Debug.WriteLine(e));
+            _log = log;
         }
 
         /// <summary>Runs a new <typeparamref name="TCommand"/> for every <typeparamref name="TMessage"/>.</summary>
@@ -65,6 +66,7 @@ namespace GotoCore.Commands
         /// <summary>Runs a new <typeparamref name="TCommand"/> asynchronously for every <typeparamref name="TMessage"/>.</summary>
         public CommandMap MapAsync<TMessage, TCommand>() where TCommand : IAsyncCommand<TMessage>
         {
+            RequireLog();
             _bindings.Add(_subscriber.Subscribe<TMessage>(message =>
                 RunAsync(message, () => (IAsyncCommand<TMessage>)_factory(typeof(TCommand)))));
             return this;
@@ -74,6 +76,7 @@ namespace GotoCore.Commands
         public CommandMap MapAsync<TMessage>(Func<IAsyncCommand<TMessage>> create)
         {
             if (create == null) throw new ArgumentNullException(nameof(create));
+            RequireLog();
             _bindings.Add(_subscriber.Subscribe<TMessage>(message => RunAsync(message, create)));
             return this;
         }
@@ -82,6 +85,11 @@ namespace GotoCore.Commands
         {
             _bindings.Dispose();
             _cancellation.Cancel();
+        }
+
+        private void RequireLog()
+        {
+            if (_log == null) throw new InvalidOperationException("Async commands need an ILog to report their errors.");
         }
 
         private void RunAsync<TMessage>(TMessage message, Func<IAsyncCommand<TMessage>> create)
@@ -100,7 +108,7 @@ namespace GotoCore.Commands
             }
             catch (Exception e)
             {
-                _asyncErrorHandler(e);
+                _log.Error("Async command " + typeof(TMessage).Name + " failed.", e);
             }
         }
     }

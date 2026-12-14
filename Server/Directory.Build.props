@@ -1,0 +1,7 @@
+<Project>
+  <!-- Build output goes outside the package folder: Unity imports any DLL it finds inside a package. -->
+  <PropertyGroup>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)..\..\_build\GotoCore\bin\</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\_build\GotoCore\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

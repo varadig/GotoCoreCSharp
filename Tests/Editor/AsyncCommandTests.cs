@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using GotoCore.Commands;
+using GotoCore.Logging;
 using GotoCore.Messaging;
 using NUnit.Framework;
 
@@ -18,8 +20,8 @@ namespace GotoCore.Tests
 
         private sealed class DoubleCommand : IAsyncCommand<Work>
         {
-            private readonly List<int> _results;
-            public DoubleCommand(List<int> results) => _results = results;
+            private readonly ConcurrentBag<int> _results;
+            public DoubleCommand(ConcurrentBag<int> results) => _results = results;
 
             public async Task ExecuteAsync(Work message, CancellationToken cancellationToken)
             {
@@ -32,8 +34,8 @@ namespace GotoCore.Tests
         public async Task MapAsync_RunsCommandForEachMessage()
         {
             var bus = new MessageBus();
-            var results = new List<int>();
-            var map = new CommandMap(bus, _ => new DoubleCommand(results)).MapAsync<Work, DoubleCommand>();
+            var results = new ConcurrentBag<int>();
+            var map = new CommandMap(bus, _ => new DoubleCommand(results), Quiet).MapAsync<Work, DoubleCommand>();
 
             bus.Publish(new Work(1));
             bus.Publish(new Work(2));
@@ -48,7 +50,7 @@ namespace GotoCore.Tests
         {
             var bus = new MessageBus();
             var tcs = new TaskCompletionSource<bool>();
-            var map = new CommandMap(bus, _ => null).MapAsync<Work>(() => new Blocking(tcs.Task));
+            var map = new CommandMap(bus, _ => null, Quiet).MapAsync<Work>(() => new Blocking(tcs.Task));
 
             bus.Publish(new Work(0));
 
@@ -58,16 +60,18 @@ namespace GotoCore.Tests
         }
 
         [Test]
-        public async Task Exception_IsReportedToErrorHandler()
+        public async Task Exception_IsLoggedThroughILog()
         {
             var bus = new MessageBus();
-            Exception reported = null;
-            var map = new CommandMap(bus, _ => null, e => reported = e).MapAsync<Work>(() => new Failing());
+            var sink = new MemoryLogSink();
+            var log = new Log(new ILogSink[] { sink });
+            var map = new CommandMap(bus, _ => null, log).MapAsync<Work>(() => new Failing());
 
             bus.Publish(new Work(0));
-            await Until(() => reported != null);
+            await Until(() => sink.Entries.Count > 0);
 
-            Assert.IsInstanceOf<InvalidOperationException>(reported);
+            Assert.AreEqual(LogLevel.Error, sink.Entries[0].Level);
+            Assert.IsInstanceOf<InvalidOperationException>(sink.Entries[0].Exception);
             map.Dispose();
         }
 
@@ -76,13 +80,15 @@ namespace GotoCore.Tests
         {
             var bus = new MessageBus();
             var observed = new TaskCompletionSource<bool>();
-            var map = new CommandMap(bus, _ => null).MapAsync<Work>(() => new WaitForCancel(observed));
+            var map = new CommandMap(bus, _ => null, Quiet).MapAsync<Work>(() => new WaitForCancel(observed));
 
             bus.Publish(new Work(0));
             map.Dispose();
 
             Assert.IsTrue(await observed.Task);
         }
+
+        private static ILog Quiet => new Log(new ILogSink[0]);
 
         private static async Task Until(Func<bool> condition)
         {

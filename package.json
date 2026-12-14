@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "displayName": "GotoCore",
   "description": "Lightweight, message-driven MVC framework for Unity: typed message bus, commands, observable models, controllers and views, with optional VContainer integration.",
-  "unity": "2021.3",
+  "unity": "6000.3",
   "author": {
     "name": "Gábor Váradi",
     "url": "https://varadig.github.io/"

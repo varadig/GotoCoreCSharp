@@ -4,38 +4,38 @@ using System.Threading.Tasks;
 
 namespace GotoCore.Requests
 {
-    /// <summary>Produces the response for a request. The token is cancelled when the caller gives up.</summary>
+    /// <summary>Answers a request. The token is cancelled when the caller gives up.</summary>
     public delegate Task<TResponse> RequestHandler<in TRequest, TResponse>(TRequest request, CancellationToken cancellationToken);
 
-    /// <summary>Sends a request and awaits its response. Inject this where something asks for data or work.</summary>
+    /// <summary>Answers a request and also sees who is calling and the request id.</summary>
+    public delegate Task<TResponse> ContextualRequestHandler<in TRequest, TResponse>(TRequest request, RequestContext context, CancellationToken cancellationToken);
+
+    /// <summary>Sends a request and awaits its response.</summary>
     public interface IRequester
     {
-        Task<TResponse> Request<TRequest, TResponse>(TRequest request, CancellationToken cancellationToken = default);
+        /// <param name="requestId">Required for idempotent routes. Reuse the same value when retrying the same call.</param>
+        Task<TResponse> Request<TRequest, TResponse>(Route<TRequest, TResponse> route, TRequest request, CancellationToken cancellationToken = default, string requestId = null);
     }
 
-    /// <summary>Registers the handler that answers requests of a given type pair. Dispose the result to unregister.</summary>
+    /// <summary>Registers the handler for a route. Dispose the result to unregister.</summary>
     public interface IResponder
     {
-        IDisposable Respond<TRequest, TResponse>(RequestHandler<TRequest, TResponse> handler);
+        IDisposable Respond<TRequest, TResponse>(Route<TRequest, TResponse> route, RequestHandler<TRequest, TResponse> handler);
+
+        IDisposable Respond<TRequest, TResponse>(Route<TRequest, TResponse> route, ContextualRequestHandler<TRequest, TResponse> handler);
     }
 
-    /// <summary>Serializes requests and responses for a remote transport.</summary>
+    /// <summary>Turns messages into strings and back. Must round-trip the message rules in the README.</summary>
     public interface IMessageSerializer
     {
         string Serialize<T>(T value);
         T Deserialize<T>(string payload);
     }
 
-    /// <summary>Carries serialized requests to a remote <see cref="RequestRouter"/> (HTTP, WebSocket, TCP, ...).</summary>
+    /// <summary>Carries envelopes to a server (HTTP, WebSocket, ...). The framework does not ship one.</summary>
     public interface IRemoteTransport
     {
-        /// <summary>Sends <paramref name="payload"/> to <paramref name="route"/> and returns the serialized reply. Throws on failure.</summary>
-        Task<string> SendAsync(string route, string payload, CancellationToken cancellationToken);
-    }
-
-    public static class RequestRoute
-    {
-        /// <summary>The name that identifies a request/response pair on the wire.</summary>
-        public static string Of<TRequest, TResponse>() => typeof(TRequest).FullName + " -> " + typeof(TResponse).FullName;
+        /// <summary>Returns the server's reply. Throws when no reply arrives; the requester turns that into <see cref="RequestNoReplyException"/>.</summary>
+        Task<ResponseEnvelope> SendAsync(RequestEnvelope envelope, CancellationToken cancellationToken);
     }
 }

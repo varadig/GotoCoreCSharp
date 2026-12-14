@@ -17,7 +17,7 @@ flowchart LR
 
 | Piece | Type | Role |
 |---|---|---|
-| **Message** | plain `readonly struct` | an intent (`BuyRequested`) or an event (`LevelCompleted`) |
+| **Message** | plain struct | an intent (`BuyRequested`) or an event (`LevelCompleted`). Messages that cross the network follow the wire rules below |
 | **Message bus** | `IPublisher` / `ISubscriber` | typed, synchronous publish/subscribe |
 | **Command** | `ICommand<TMessage>` | short-lived unit of work, created for every message |
 | **Model** | plain class with `ObservableProperty<T>` | state and rules, no Unity, no messaging |
@@ -27,7 +27,7 @@ flowchart LR
 
 ## Installation
 
-Requires Unity **2021.3** or newer.
+Requires Unity **6000.3** or newer.
 
 1. *(Optional, recommended)* install VContainer, e.g. via Package Manager → *Add package from git URL*:
    `https://github.com/hadashiA/VContainer.git?path=VContainer/Assets/VContainer`
@@ -135,37 +135,98 @@ saves.WriteText("slot1.json", json);
 
 The 1.x source is kept under the git tag `legacy-2017`.
 
-## Async requests and remote servers
+## Requests and remote servers
 
-Commands and controllers can await results with `IRequester` / `IResponder`: one responder per request/response type pair, `Task`-based, cancellable.
+A request is a call that returns a value. Each request/response pair is a **route**, declared once in code that the client and the server share:
 
 ```csharp
-public readonly struct LoadProfileRequest { public LoadProfileRequest(string id) => Id = id; public string Id { get; } }
-public readonly struct Profile { public Profile(string name) => Name = name; public string Name { get; } }
-
-var router = new RequestRouter();
-router.Respond<LoadProfileRequest, Profile>(async (req, ct) =>
+public static class BonsaiRoutes
 {
-    var json = await File.ReadAllTextAsync(req.Id, ct);   // any async work
-    return new Profile(json);
-});
+    // Served over the wire. idempotent: the server runs the handler at most once per requestId.
+    public static readonly RemoteRoute<GrantItemRequest, GrantItemResult> GrantItem =
+        new RemoteRoute<GrantItemRequest, GrantItemResult>("bonsai.grant-item.v1", idempotent: true);
 
-Profile profile = await router.Request<LoadProfileRequest, Profile>(new LoadProfileRequest("p1"));
+    // Stays in this process. Never serialized, never sent to a server.
+    public static readonly LocalRoute<ChatMessage, Ack> Deliver =
+        new LocalRoute<ChatMessage, Ack>("chat.deliver");
+}
 ```
 
-For a server/client split, give the client a `RemoteRequester` and the server a `RequestRouter` with a serializer:
+The route name is the wire identity. Renaming it is a protocol change, so names are explicit and never derived from type names.
 
-- `IRemoteTransport` carries `(route, payload)` to the server and returns the reply (HTTP, WebSocket, TCP: your choice; GotoCore does not ship a transport).
-- `IMessageSerializer` turns requests and responses into strings (JSON, MessagePack, ...).
-- The server forwards each incoming call to `router.HandleRemoteAsync(route, payload, ct)`.
+**Server.** Register handlers at startup, freeze the router, and pass each incoming envelope to `HandleAsync`:
 
 ```csharp
-var server = new RequestRouter(serializer);          // server side
-var client = new RemoteRequester(transport, serializer); // client side
-Profile p = await client.Request<LoadProfileRequest, Profile>(new LoadProfileRequest("p1"));
+var router = new RequestRouter(log, serializer, idempotencyStore);
+router.Respond(BonsaiRoutes.GrantItem, async (req, ctx, ct) =>
+{
+    // ctx.CallerId is set by the server host from the authenticated connection; clients cannot set it.
+    // ctx.Services is the per-request scope (ASP.NET's RequestServices): resolve scoped dependencies here.
+    var inventory = ctx.Services.GetRequiredService<Inventory>();
+    if (!inventory.Grant(ctx.CallerId, req.ItemId, req.Amount))
+        throw new RequestRejectedException("sold_out", "Sold out.");   // sent to the client as-is
+    return new GrantItemResult { ItemId = req.ItemId, Total = inventory.Count(ctx.CallerId, req.ItemId) };
+});
+router.Freeze();
+
+// In the HTTP endpoint (see Samples~/ClientServer/Server):
+var reply = await router.HandleAsync(envelope, new ServerCallInfo(callerId, http.RequestServices), ct);
 ```
 
-Handlers and `Request` continuations run on the thread that awaits them; on Unity that is the main thread, but a transport that calls `HandleRemoteAsync` from a background thread must marshal the call to the main thread first.
+Handlers without a context still work: `router.Respond(route, async (req, ct) => ...)`.
+
+**Client.** The same call works in-process and over the network:
+
+```csharp
+var requester = new RemoteRequester(transport, serializer, timeout: TimeSpan.FromSeconds(10));
+var requestId = Guid.NewGuid().ToString();   // keep it for retries of the same call
+try
+{
+    var result = await requester.Request(BonsaiRoutes.GrantItem, new GrantItemRequest { ItemId = "sword", Amount = 1 }, ct, requestId);
+}
+catch (RequestRejectedException e)  // the server said no: e.Code, e.Message. Do not retry (except "in_progress").
+{
+}
+catch (RequestNoReplyException)     // no answer: retry with the SAME requestId on idempotent routes.
+{
+}
+```
+
+For offline play, use a `RequestRouter` in-process. `RemoteRoute` calls then take the same path as a network call (serialized request and response), so a serialization problem shows up offline too. `LocalRoute` calls skip serialization.
+
+### Errors
+
+| Exception | Meaning | Retry? |
+|---|---|---|
+| `RequestRejectedException` (`Code`, `Message`) | The server answered and refused: a handler threw it, or the router refused the envelope | No, except `in_progress` |
+| `RequestNoReplyException` | No answer: transport failure, timeout, or the server went away. The call may or may not have run | Yes, with the same `requestId` on idempotent routes |
+
+Unexpected handler exceptions reach the client as code `internal` with the generic message "Internal server error."; the real exception goes to the server log. Framework codes: `protocol_version_mismatch`, `missing_request_id`, `in_progress`, `not_found`, `bad_request`, `internal`.
+
+### Idempotency
+
+An idempotent route runs its handler at most once per `requestId`. The store (`IIdempotencyStore`) is the application's; `InMemoryIdempotencyStore` is for tests and single-server setups. Rejections are stored too, so a retry gets the same answer. A call that is still running answers `in_progress`. A call that is cut off without a reply stays `InProgress` until the store releases it, so stores should expire such entries.
+
+### Serialization
+
+Messages that cross the wire must:
+
+- be `[Serializable]` structs or classes,
+- have **public, non-readonly fields** (not properties),
+- have a parameterless constructor (structs have one implicitly).
+
+```csharp
+[Serializable]
+public struct GrantItemRequest { public string ItemId; public int Amount; }
+```
+
+The rule exists because `System.Text.Json` drops get-only properties silently: a `readonly struct` with `{ get; }` properties round-trips to default values, with no error. Newtonsoft.Json handles both styles. The field style is meant for `JsonUtility` too, but that is not tested in this repository yet. `SerializerConformance.VerifyRoundTrip(serializer, sample)` checks a message type, and the server tests run it for the envelopes. Run it for every message type at startup. Use `System.Text.Json` with `JsonSerializerOptions { IncludeFields = true }`.
+
+The core ships no JSON library. The sample (`Samples~/ClientServer`) shows an ASP.NET host, a `System.Text.Json` serializer and a `UnityWebRequest` transport.
+
+### Compiling for the server
+
+`Server/GotoCore.Core.csproj` compiles `Runtime/Core` as `netstandard2.1` for .NET projects. Unity ignores it, and build output stays out of the package folders.
 
 ## Async commands
 
@@ -179,7 +240,7 @@ public sealed class SaveCommand : IAsyncCommand<SaveRequested>
 
 builder.RegisterAsyncCommand<SaveRequested, SaveCommand>();   // errors are logged through ILog
 // or without a container:
-new CommandMap(bus, factory, e => log.Error("save failed", e)).MapAsync<SaveRequested, SaveCommand>();
+new CommandMap(bus, factory, log).MapAsync<SaveRequested, SaveCommand>();   // log: an ILog, required for MapAsync
 ```
 
 Commands for the same message run concurrently; no ordering is guaranteed between them.
@@ -209,5 +270,7 @@ Runtime/Core        GotoCore.Runtime     pure C#, no UnityEngine (messaging, req
 Runtime/Unity       GotoCore.Unity       ViewBase, UnityLogSink, UnityStorage
 Runtime/VContainer  GotoCore.VContainer  RegisterGotoCore / RegisterCommand / RegisterController, GotoCoreLifetimeScope
 Samples~/Counter                         MVC + VContainer example
+Samples~/ClientServer                    ASP.NET server + Unity client for requests (sample)
+Server/                                  GotoCore.Core.csproj (netstandard2.1) and NUnit tests for .NET 8
 Tests/Editor        GotoCore.Tests.Editor
 ```
