@@ -30,6 +30,11 @@ builder.Services.AddSingleton(sp =>
     return router;
 });
 
+// Fail at startup, not on the first call, if a message type would lose data on the wire.
+var serializerCheck = new JsonMessageSerializer();
+SerializerConformance.VerifyRoundTrip(serializerCheck, new GrantItemRequest { ItemId = "check", Amount = 1 });
+SerializerConformance.VerifyRoundTrip(serializerCheck, new GrantItemResult { ItemId = "check", Total = 1 });
+
 var app = builder.Build();
 
 app.MapPost("/rpc", HandleRpc);
