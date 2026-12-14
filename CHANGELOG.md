@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Async request/response: `IRequester`, `IResponder`, `RequestRouter` (in-process, and the server side of a remote connection via `HandleRemoteAsync`).
+- `IAsyncCommand<TMessage>` with `CommandMap.MapAsync` and `RegisterAsyncCommand`: cancellable, errors reported instead of thrown to the publisher.
+- `RemoteRequester` with `IRemoteTransport` and `IMessageSerializer` for server/client communication. No transport is bundled.
+
 ## [2.0.0] - 2026-11-24
 
 Rewritten as a Unity package (`com.varadig.gotocore`).

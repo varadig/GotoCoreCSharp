@@ -135,6 +135,63 @@ saves.WriteText("slot1.json", json);
 
 The 1.x source is kept under the git tag `legacy-2017`.
 
+## Async requests and remote servers
+
+Commands and controllers can await results with `IRequester` / `IResponder`: one responder per request/response type pair, `Task`-based, cancellable.
+
+```csharp
+public readonly struct LoadProfileRequest { public LoadProfileRequest(string id) => Id = id; public string Id { get; } }
+public readonly struct Profile { public Profile(string name) => Name = name; public string Name { get; } }
+
+var router = new RequestRouter();
+router.Respond<LoadProfileRequest, Profile>(async (req, ct) =>
+{
+    var json = await File.ReadAllTextAsync(req.Id, ct);   // any async work
+    return new Profile(json);
+});
+
+Profile profile = await router.Request<LoadProfileRequest, Profile>(new LoadProfileRequest("p1"));
+```
+
+For a server/client split, give the client a `RemoteRequester` and the server a `RequestRouter` with a serializer:
+
+- `IRemoteTransport` carries `(route, payload)` to the server and returns the reply (HTTP, WebSocket, TCP: your choice; GotoCore does not ship a transport).
+- `IMessageSerializer` turns requests and responses into strings (JSON, MessagePack, ...).
+- The server forwards each incoming call to `router.HandleRemoteAsync(route, payload, ct)`.
+
+```csharp
+var server = new RequestRouter(serializer);          // server side
+var client = new RemoteRequester(transport, serializer); // client side
+Profile p = await client.Request<LoadProfileRequest, Profile>(new LoadProfileRequest("p1"));
+```
+
+Handlers and `Request` continuations run on the thread that awaits them; on Unity that is the main thread, but a transport that calls `HandleRemoteAsync` from a background thread must marshal the call to the main thread first.
+
+## Async commands
+
+`IAsyncCommand<TMessage>` is the asynchronous counterpart of `ICommand<TMessage>`. `Publish` does not wait for it; the command runs with a `CancellationToken` that is cancelled when the map is disposed. Exceptions are reported to an error handler, because they cannot be rethrown to the publisher.
+
+```csharp
+public sealed class SaveCommand : IAsyncCommand<SaveRequested>
+{
+    public async Task ExecuteAsync(SaveRequested m, CancellationToken ct) => await uploader.UploadAsync(m.Json, ct);   // any Task-returning work
+}
+
+builder.RegisterAsyncCommand<SaveRequested, SaveCommand>();   // errors are logged through ILog
+// or without a container:
+new CommandMap(bus, factory, e => log.Error("save failed", e)).MapAsync<SaveRequested, SaveCommand>();
+```
+
+Commands for the same message run concurrently; no ordering is guaranteed between them.
+
+## Async design
+
+GotoCore uses `Task` for all asynchronous work. No custom promise system is planned:
+
+- `Task` is awaitable, supports `CancellationToken`, and works with the Unity main-thread `SynchronizationContext`.
+- A second async model would split the API and make error handling and cancellation harder to reason about.
+- If a hot path shows GC pressure, optimize that path with `ValueTask` or `IValueTaskSource`, not with a new promise type.
+
 ## Tests
 
 The core has NUnit edit-mode tests. To run them from a project, add the package to `testables` in `Packages/manifest.json`:
@@ -148,7 +205,7 @@ then open **Window → General → Test Runner → EditMode**.
 ## Project layout
 
 ```
-Runtime/Core        GotoCore.Runtime     pure C#, no UnityEngine (messaging, commands, model, MVC, context, logging, storage)
+Runtime/Core        GotoCore.Runtime     pure C#, no UnityEngine (messaging, requests, commands, model, MVC, context, logging, storage)
 Runtime/Unity       GotoCore.Unity       ViewBase, UnityLogSink, UnityStorage
 Runtime/VContainer  GotoCore.VContainer  RegisterGotoCore / RegisterCommand / RegisterController, GotoCoreLifetimeScope
 Samples~/Counter                         MVC + VContainer example
