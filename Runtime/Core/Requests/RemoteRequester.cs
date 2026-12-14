@@ -60,7 +60,9 @@ namespace GotoCore.Requests
     {
         public static T Read<T>(ResponseEnvelope response, IMessageSerializer serializer)
         {
-            if (response.Error != null) throw new RequestRejectedException(response.Error.Code, response.Error.Message);
+            // JsonUtility reads "Error": null as an empty WireError, so a missing code means success.
+            if (response.Error != null && !string.IsNullOrEmpty(response.Error.Code))
+                throw new RequestRejectedException(response.Error.Code, response.Error.Message);
             return serializer.Deserialize<T>(response.Payload);
         }
     }
