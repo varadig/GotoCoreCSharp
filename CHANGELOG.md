@@ -22,6 +22,12 @@ Unreleased APIs (requests, commands, serialization) may still change.
 - `CommandMap` takes an `ILog` for async errors instead of an error callback.
 
 ### Fixed
+- Idempotency is scoped by caller. A reused request id with a different payload is refused (`request_id_reused`).
+- Unexpected exceptions and cancelled runs release their request id instead of caching `internal`, so a retry runs the handler.
+- `InMemoryIdempotencyStore` has a lease for runs that never report back; the store interface gained `ReleaseAsync`.
+- Successful replies from `JsonUtility` (`"Error": null`) are no longer taken for rejections.
+- `RequestRouter` accepts a `localCallerId` for in-process calls.
+- The server project moved to `Server~` (ignored by Unity) and is listed as a sample; the sample references the core through `GotoCorePackageDir`.
 - `FileStorage` replaces existing files with `File.Replace` and uses unique temp names. The old code deleted the target before moving the new file, so a failure lost it.
 - `ObservableProperty` notifies later listeners with the latest value when a listener sets the property during notification.
 

@@ -4,11 +4,15 @@
     <LangVersion>10.0</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Where the GotoCore package's Server~ folder is. Defaults to the package this sample ships in;
+         after importing the sample into a project, pass it explicitly:
+         dotnet build -p:GotoCorePackageDir=<path to com.varadig.gotocore>/Server~/ -->
+    <GotoCorePackageDir Condition="'$(GotoCorePackageDir)' == ''">$(MSBuildThisFileDirectory)..\..\..\Server~\</GotoCorePackageDir>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\Shared\*.cs" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\..\Server\GotoCore.Core.csproj" />
+    <ProjectReference Include="$(GotoCorePackageDir)GotoCore.Core.csproj" />
   </ItemGroup>
 </Project>

@@ -23,6 +23,11 @@
       "displayName": "Counter (MVC + VContainer)",
       "description": "Model, view, controller and commands wired together with VContainer. Requires VContainer and uGUI.",
       "path": "Samples~/Counter"
+    },
+    {
+      "displayName": "Client-server (ASP.NET server + Unity client)",
+      "description": "Authenticated, idempotent grant-item request over HTTP. The server project builds from the package's Server~ folder: pass -p:GotoCorePackageDir=<package>/Server~/ after importing. Requires the ASP.NET Core 8 shared framework.",
+      "path": "Samples~/ClientServer"
     }
   ]
 }

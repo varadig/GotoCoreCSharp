@@ -192,7 +192,7 @@ catch (RequestNoReplyException)     // no answer: retry with the SAME requestId 
 }
 ```
 
-For offline play, use a `RequestRouter` in-process. `RemoteRoute` calls then take the same path as a network call (serialized request and response), so a serialization problem shows up offline too. `LocalRoute` calls skip serialization.
+For offline play, use a `RequestRouter` in-process; pass `localCallerId` (e.g. the local player's id) so handlers that read `ctx.CallerId` work offline too. `RemoteRoute` calls then take the same path as a network call (serialized request and response), so a serialization problem shows up offline too. `LocalRoute` calls skip serialization.
 
 ### Errors
 
@@ -201,11 +201,19 @@ For offline play, use a `RequestRouter` in-process. `RemoteRoute` calls then tak
 | `RequestRejectedException` (`Code`, `Message`) | The server answered and refused: a handler threw it, or the router refused the envelope | No, except `in_progress` |
 | `RequestNoReplyException` | No answer: transport failure, timeout, or the server went away. The call may or may not have run | Yes, with the same `requestId` on idempotent routes |
 
-Unexpected handler exceptions reach the client as code `internal` with the generic message "Internal server error."; the real exception goes to the server log. Framework codes: `protocol_version_mismatch`, `missing_request_id`, `in_progress`, `not_found`, `bad_request`, `internal`.
+Unexpected handler exceptions reach the client as code `internal` with the generic message "Internal server error."; the real exception goes to the server log. Framework codes: `protocol_version_mismatch`, `missing_request_id`, `in_progress`, `request_id_reused`, `not_found`, `bad_request`, `internal`.
 
 ### Idempotency
 
-An idempotent route runs its handler at most once per `requestId`. The store (`IIdempotencyStore`) is the application's; `InMemoryIdempotencyStore` is for tests and single-server setups. Rejections are stored too, so a retry gets the same answer. A call that is still running answers `in_progress`. A call that is cut off without a reply stays `InProgress` until the store releases it, so stores should expire such entries.
+An idempotent route runs its handler at most once per caller and `requestId`. The key is (caller, route, request id), so one player's id never returns another player's response. The store (`IIdempotencyStore`) is the application's; `InMemoryIdempotencyStore` is for tests and single-server setups.
+
+- A **success** or a deliberate `RequestRejectedException` is stored, and a retry gets the same answer.
+- A **reused id with a different payload** is refused with `request_id_reused`. The store keeps a hash of the payload.
+- A **call still running** answers `in_progress`. This is the one rejection a client may retry later.
+- A **cancelled call** or an **unexpected exception** releases the key, so a retry runs the handler again. The exception is not stored.
+- A run that never reports back keeps its key until the **lease** expires. The lease must be longer than the longest handler run.
+
+A released run may have partly executed. Idempotent handlers must therefore be safe to run again, or pass the request id to the systems they call so that those can deduplicate.
 
 ### Serialization
 
@@ -226,7 +234,7 @@ The core ships no JSON library. The sample (`Samples~/ClientServer`) shows an AS
 
 ### Compiling for the server
 
-`Server/GotoCore.Core.csproj` compiles `Runtime/Core` as `netstandard2.1` for .NET projects. Unity ignores it, and build output stays out of the package folders.
+`Server~/GotoCore.Core.csproj` compiles `Runtime/Core` as `netstandard2.1` for .NET projects. The folder ends in `~`, so Unity ignores it entirely, and build output goes outside the package (`Server~/Directory.Build.props`).
 
 ## Async commands
 
@@ -271,6 +279,6 @@ Runtime/Unity       GotoCore.Unity       ViewBase, UnityLogSink, UnityStorage
 Runtime/VContainer  GotoCore.VContainer  RegisterGotoCore / RegisterCommand / RegisterController, GotoCoreLifetimeScope
 Samples~/Counter                         MVC + VContainer example
 Samples~/ClientServer                    ASP.NET server + Unity client for requests (sample)
-Server/                                  GotoCore.Core.csproj (netstandard2.1) and NUnit tests for .NET 8
+Server~/                                 GotoCore.Core.csproj (netstandard2.1) and NUnit tests for .NET 8 (ignored by Unity)
 Tests/Editor        GotoCore.Tests.Editor
 ```
