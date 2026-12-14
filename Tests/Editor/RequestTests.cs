@@ -73,6 +73,21 @@ namespace GotoCore.Tests
             return new RemoteRequester(transport, serializer, timeout);
         }
 
+        /// <summary>Awaitable replacement for Assert.ThrowsAsync, which blocks and would deadlock Unity's main thread.</summary>
+        private static async Task<T> ExpectAsync<T>(Func<Task> action) where T : Exception
+        {
+            try
+            {
+                await action();
+            }
+            catch (T e)
+            {
+                return e;
+            }
+            Assert.Fail("Expected " + typeof(T).Name + ".");
+            return null;
+        }
+
         [Test]
         public async Task LocalRoute_RequestReturnsResponse()
         {
@@ -99,11 +114,11 @@ namespace GotoCore.Tests
         }
 
         [Test]
-        public void Request_WithoutResponder_Faults()
+        public async Task Request_WithoutResponder_Faults()
         {
             var router = Router();
 
-            Assert.ThrowsAsync<InvalidOperationException>(() => router.Request(AddRoute, new Add(1, 1)));
+            await ExpectAsync<InvalidOperationException>(() => router.Request(AddRoute, new Add(1, 1)));
         }
 
         [Test]
@@ -170,11 +185,11 @@ namespace GotoCore.Tests
         }
 
         [Test]
-        public void RemoteRequester_RejectsLocalRoute()
+        public async Task RemoteRequester_RejectsLocalRoute()
         {
             var client = new RemoteRequester(new DelegateTransport((e, ct) => Task.FromResult(new ResponseEnvelope())), new KeyStoreSerializer());
 
-            Assert.ThrowsAsync<ArgumentException>(() => client.Request(LocalAddRoute, new Add(1, 1)));
+            await ExpectAsync<ArgumentException>(() => client.Request(LocalAddRoute, new Add(1, 1)));
         }
 
         [Test]
@@ -206,7 +221,7 @@ namespace GotoCore.Tests
             server.Respond(AddRoute, async (r, ct) => throw new RequestRejectedException("not_enough_coins", "Not enough coins."));
             server.Freeze();
 
-            var ex = Assert.ThrowsAsync<RequestRejectedException>(() => ClientFor(server, serializer).Request(AddRoute, new Add(0, 0)));
+            var ex = await ExpectAsync<RequestRejectedException>(() => ClientFor(server, serializer).Request(AddRoute, new Add(0, 0)));
 
             Assert.AreEqual("not_enough_coins", ex.Code);
             Assert.AreEqual("Not enough coins.", ex.Message);
@@ -221,7 +236,7 @@ namespace GotoCore.Tests
             server.Respond(AddRoute, async (r, ct) => throw new InvalidOperationException("secret database password"));
             server.Freeze();
 
-            var ex = Assert.ThrowsAsync<RequestRejectedException>(() => ClientFor(server, serializer).Request(AddRoute, new Add(0, 0)));
+            var ex = await ExpectAsync<RequestRejectedException>(() => ClientFor(server, serializer).Request(AddRoute, new Add(0, 0)));
 
             Assert.AreEqual(WireCodes.Internal, ex.Code);
             Assert.IsFalse(ex.Message.Contains("secret"));
@@ -230,24 +245,24 @@ namespace GotoCore.Tests
         }
 
         [Test]
-        public void TransportFailure_ThrowsNoReply()
+        public async Task TransportFailure_ThrowsNoReply()
         {
             var client = new RemoteRequester(new DelegateTransport((e, ct) => throw new System.Net.Sockets.SocketException()), new KeyStoreSerializer());
 
-            var ex = Assert.ThrowsAsync<RequestNoReplyException>(() => client.Request(AddRoute, new Add(0, 0)));
+            var ex = await ExpectAsync<RequestNoReplyException>(() => client.Request(AddRoute, new Add(0, 0)));
 
             Assert.IsNotNull(ex.InnerException);
         }
 
         [Test]
-        public void Timeout_ThrowsNoReply()
+        public async Task Timeout_ThrowsNoReply()
         {
             var client = new RemoteRequester(
                 new DelegateTransport(async (e, ct) => { await Task.Delay(Timeout.Infinite, ct); return new ResponseEnvelope(); }),
                 new KeyStoreSerializer(),
                 TimeSpan.FromMilliseconds(50));
 
-            Assert.ThrowsAsync<RequestNoReplyException>(() => client.Request(AddRoute, new Add(0, 0)));
+            await ExpectAsync<RequestNoReplyException>(() => client.Request(AddRoute, new Add(0, 0)));
         }
 
         [Test]
@@ -277,13 +292,13 @@ namespace GotoCore.Tests
         }
 
         [Test]
-        public void IdempotentRoute_ClientWithoutRequestId_Throws()
+        public async Task IdempotentRoute_ClientWithoutRequestId_Throws()
         {
             var server = Router();
             server.Freeze();
             var client = ClientFor(server, new KeyStoreSerializer());
 
-            Assert.ThrowsAsync<ArgumentException>(() => client.Request(GrantRoute, new Add(0, 0)));
+            await ExpectAsync<ArgumentException>(() => client.Request(GrantRoute, new Add(0, 0)));
         }
 
         [Test]
@@ -317,8 +332,8 @@ namespace GotoCore.Tests
             server.Freeze();
             var client = ClientFor(server, serializer);
 
-            var first = Assert.ThrowsAsync<RequestRejectedException>(() => client.Request(GrantRoute, new Add(0, 0), requestId: "r-2"));
-            var retry = Assert.ThrowsAsync<RequestRejectedException>(() => client.Request(GrantRoute, new Add(0, 0), requestId: "r-2"));
+            var first = await ExpectAsync<RequestRejectedException>(() => client.Request(GrantRoute, new Add(0, 0), requestId: "r-2"));
+            var retry = await ExpectAsync<RequestRejectedException>(() => client.Request(GrantRoute, new Add(0, 0), requestId: "r-2"));
 
             Assert.AreEqual(1, runs);
             Assert.AreEqual("sold_out", first.Code);
