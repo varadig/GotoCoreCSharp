@@ -36,12 +36,19 @@ namespace GotoCore.Tests
             private readonly Dictionary<string, object> _values = new Dictionary<string, object>();
             public int Serialized;
 
+            /// <summary>Deterministic key: equal values give equal payloads, as a real serializer does.</summary>
+            private static string KeyOf<T>(T value)
+            {
+                var fields = typeof(T).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                return typeof(T).FullName + "|" + string.Join(",", Array.ConvertAll(fields, f => Convert.ToString(f.GetValue(value))));
+            }
+
             public string Serialize<T>(T value)
             {
                 lock (_lock)
                 {
                     Serialized++;
-                    var key = Guid.NewGuid().ToString();
+                    var key = KeyOf(value);
                     _values[key] = value;
                     return key;
                 }

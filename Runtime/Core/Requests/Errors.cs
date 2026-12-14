@@ -10,6 +10,7 @@ namespace GotoCore.Requests
         public const string InProgress = "in_progress";
         public const string NotFound = "not_found";
         public const string BadRequest = "bad_request";
+        public const string RequestIdReused = "request_id_reused";
         public const string Internal = "internal";
     }
 

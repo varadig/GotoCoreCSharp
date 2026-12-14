@@ -21,16 +21,19 @@ namespace GotoCore.Requests
         private readonly ILog _log;
         private readonly IMessageSerializer _serializer;
         private readonly IIdempotencyStore _idempotency;
+        private readonly string _localCallerId;
         private volatile bool _frozen;
 
         /// <param name="log">Receives exceptions from handlers. Unexpected exceptions are never sent to the client.</param>
         /// <param name="serializer">Required for remote routes.</param>
         /// <param name="idempotency">Required for idempotent routes.</param>
-        public RequestRouter(ILog log, IMessageSerializer serializer = null, IIdempotencyStore idempotency = null)
+        /// <param name="localCallerId">The caller id of in-process calls (e.g. the local player). Null when there is none.</param>
+        public RequestRouter(ILog log, IMessageSerializer serializer = null, IIdempotencyStore idempotency = null, string localCallerId = null)
         {
             _log = log ?? throw new ArgumentNullException(nameof(log));
             _serializer = serializer;
             _idempotency = idempotency;
+            _localCallerId = localCallerId;
         }
 
         public bool IsFrozen => _frozen;
@@ -66,7 +69,7 @@ namespace GotoCore.Requests
 
             if (route.Scope == RouteScope.Local)
             {
-                var context = new RequestContext(null, requestId, null);
+                var context = new RequestContext(_localCallerId, requestId, null);
                 return (TResponse)await registration.Local(request, context, cancellationToken);
             }
 
@@ -78,7 +81,7 @@ namespace GotoCore.Requests
                 RequestId = requestId,
                 Payload = _serializer.Serialize(request),
             };
-            var response = await Execute(registration, envelope, ServerCallInfo.Anonymous, cancellationToken);
+            var response = await Execute(registration, envelope, new ServerCallInfo(_localCallerId, null), cancellationToken);
             return ReplyReader.Read<TResponse>(response, _serializer);
         }
 
@@ -161,11 +164,16 @@ namespace GotoCore.Requests
                 if (string.IsNullOrEmpty(envelope.RequestId))
                     return Refused(WireCodes.MissingRequestId, "This call needs a request id.");
 
-                var begin = await _idempotency.TryBeginAsync(envelope.RequestId, registration.Name, cancellationToken);
-                if (begin.State == IdempotencyState.Completed)
-                    return _serializer.Deserialize<ResponseEnvelope>(begin.StoredResponse);
-                if (begin.State == IdempotencyState.InProgress)
-                    return Refused(WireCodes.InProgress, "A call with this request id is still running.");
+                var begin = await _idempotency.TryBeginAsync(envelope.RequestId, call.CallerId, registration.Name, RequestHash.Of(envelope.Payload), cancellationToken);
+                switch (begin.State)
+                {
+                    case IdempotencyState.Completed:
+                        return _serializer.Deserialize<ResponseEnvelope>(begin.StoredResponse);
+                    case IdempotencyState.InProgress:
+                        return Refused(WireCodes.InProgress, "A call with this request id is still running.");
+                    case IdempotencyState.Reused:
+                        return Refused(WireCodes.RequestIdReused, "This request id was already used for a different request.");
+                }
             }
 
             var context = new RequestContext(call.CallerId, envelope.RequestId, call.Services);
@@ -177,22 +185,32 @@ namespace GotoCore.Requests
             }
             catch (RequestRejectedException e)
             {
+                // A deliberate answer: it is stored below and replayed to retries.
                 response = Refused(e.Code, e.Message);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                // No reply. An idempotent entry stays InProgress until the store releases it.
+                await ReleaseIfIdempotent(registration, envelope, call);
                 throw;
             }
             catch (Exception e)
             {
+                // Not stored: a transient failure must not be replayed to retries.
                 _log.Error("Request " + registration.Name + " failed.", e);
-                response = Refused(WireCodes.Internal, "Internal server error.");
+                await ReleaseIfIdempotent(registration, envelope, call);
+                return Refused(WireCodes.Internal, "Internal server error.");
             }
 
             if (registration.Idempotent)
-                await _idempotency.CompleteAsync(envelope.RequestId, registration.Name, _serializer.Serialize(response), CancellationToken.None);
+                await _idempotency.CompleteAsync(envelope.RequestId, call.CallerId, registration.Name, _serializer.Serialize(response), CancellationToken.None);
             return response;
+        }
+
+        private Task ReleaseIfIdempotent(Registration registration, RequestEnvelope envelope, ServerCallInfo call)
+        {
+            return registration.Idempotent
+                ? _idempotency.ReleaseAsync(envelope.RequestId, call.CallerId, registration.Name, CancellationToken.None)
+                : Task.CompletedTask;
         }
 
         private static ResponseEnvelope Refused(string code, string message)
