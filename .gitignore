@@ -1,2 +1,7 @@
 .DS_Store
 *.swp
+
+# .NET build output in the server sample and test projects
+**/bin/
+**/obj/
+**/TestResults/
