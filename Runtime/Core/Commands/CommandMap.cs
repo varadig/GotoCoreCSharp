@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using GotoCore.Messaging;
 
 namespace GotoCore.Commands
@@ -14,6 +16,15 @@ namespace GotoCore.Commands
     }
 
     /// <summary>
+    /// An asynchronous <see cref="ICommand{TMessage}"/>. Commands run without blocking the publisher;
+    /// the token is cancelled when the <see cref="CommandMap"/> is disposed.
+    /// </summary>
+    public interface IAsyncCommand<in TMessage>
+    {
+        Task ExecuteAsync(TMessage message, CancellationToken cancellationToken);
+    }
+
+    /// <summary>
     /// Maps message types to commands, the typed successor of GotoCore 1.x named services
     /// (<c>Sc.GetService("name").AddParam(...).Execute()</c>). Without a DI container, pass a factory
     /// that creates commands; with VContainer use <c>builder.RegisterCommand&lt;TMessage, TCommand&gt;()</c>.
@@ -22,14 +33,18 @@ namespace GotoCore.Commands
     {
         private readonly ISubscriber _subscriber;
         private readonly Func<Type, object> _factory;
+        private readonly Action<Exception> _asyncErrorHandler;
         private readonly DisposableBag _bindings = new DisposableBag();
+        private readonly CancellationTokenSource _cancellation = new CancellationTokenSource();
 
         /// <param name="subscriber">The bus the commands listen on.</param>
         /// <param name="factory">Creates a command instance from its type (e.g. <c>type =&gt; container.Resolve(type)</c>).</param>
-        public CommandMap(ISubscriber subscriber, Func<Type, object> factory)
+        /// <param name="asyncErrorHandler">Receives exceptions thrown by <see cref="IAsyncCommand{TMessage}"/>s, which cannot be rethrown to the publisher. Defaults to <c>Debug.WriteLine</c>.</param>
+        public CommandMap(ISubscriber subscriber, Func<Type, object> factory, Action<Exception> asyncErrorHandler = null)
         {
             _subscriber = subscriber ?? throw new ArgumentNullException(nameof(subscriber));
             _factory = factory ?? throw new ArgumentNullException(nameof(factory));
+            _asyncErrorHandler = asyncErrorHandler ?? (e => System.Diagnostics.Debug.WriteLine(e));
         }
 
         /// <summary>Runs a new <typeparamref name="TCommand"/> for every <typeparamref name="TMessage"/>.</summary>
@@ -47,9 +62,46 @@ namespace GotoCore.Commands
             return this;
         }
 
+        /// <summary>Runs a new <typeparamref name="TCommand"/> asynchronously for every <typeparamref name="TMessage"/>.</summary>
+        public CommandMap MapAsync<TMessage, TCommand>() where TCommand : IAsyncCommand<TMessage>
+        {
+            _bindings.Add(_subscriber.Subscribe<TMessage>(message =>
+                RunAsync(message, () => (IAsyncCommand<TMessage>)_factory(typeof(TCommand)))));
+            return this;
+        }
+
+        /// <summary>Runs the command created by <paramref name="create"/> asynchronously for every <typeparamref name="TMessage"/>.</summary>
+        public CommandMap MapAsync<TMessage>(Func<IAsyncCommand<TMessage>> create)
+        {
+            if (create == null) throw new ArgumentNullException(nameof(create));
+            _bindings.Add(_subscriber.Subscribe<TMessage>(message => RunAsync(message, create)));
+            return this;
+        }
+
         public void Dispose()
         {
             _bindings.Dispose();
+            _cancellation.Cancel();
+        }
+
+        private void RunAsync<TMessage>(TMessage message, Func<IAsyncCommand<TMessage>> create)
+        {
+            _ = ExecuteAsync(message, create);
+        }
+
+        private async Task ExecuteAsync<TMessage>(TMessage message, Func<IAsyncCommand<TMessage>> create)
+        {
+            try
+            {
+                await create().ExecuteAsync(message, _cancellation.Token);
+            }
+            catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
+            {
+            }
+            catch (Exception e)
+            {
+                _asyncErrorHandler(e);
+            }
         }
     }
 }

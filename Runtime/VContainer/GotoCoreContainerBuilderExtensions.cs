@@ -62,6 +62,18 @@ namespace GotoCore.DI
         }
 
         /// <summary>
+        /// Runs a new <typeparamref name="TCommand"/> asynchronously for every published <typeparamref name="TMessage"/>
+        /// while the scope lives. Exceptions are logged through <see cref="ILog"/>.
+        /// </summary>
+        public static IContainerBuilder RegisterAsyncCommand<TMessage, TCommand>(this IContainerBuilder builder)
+            where TCommand : class, IAsyncCommand<TMessage>
+        {
+            builder.Register<TCommand>(Lifetime.Transient);
+            builder.RegisterEntryPoint<AsyncCommandBinding<TMessage, TCommand>>();
+            return builder;
+        }
+
+        /// <summary>
         /// Registers a controller as a singleton of this scope and calls <see cref="IController.Initialize"/>
         /// right after the container is built (before the first Unity Start). Controllers that implement
         /// <see cref="IDisposable"/> (e.g. <see cref="ControllerBase"/>) are disposed with the scope.
@@ -100,6 +112,23 @@ namespace GotoCore.DI
             _subscription?.Dispose();
             _subscription = null;
         }
+    }
+
+    /// <summary>Subscribes an async command to its message for the lifetime of the scope.</summary>
+    public sealed class AsyncCommandBinding<TMessage, TCommand> : IInitializable, IDisposable
+        where TCommand : class, IAsyncCommand<TMessage>
+    {
+        private readonly CommandMap _map;
+
+        [UnityEngine.Scripting.Preserve]
+        public AsyncCommandBinding(ISubscriber subscriber, IObjectResolver resolver, ILog log)
+        {
+            _map = new CommandMap(subscriber, type => resolver.Resolve(type), e => log.Error("Async command " + typeof(TCommand).Name + " failed.", e));
+        }
+
+        public void Initialize() => _map.MapAsync<TMessage, TCommand>();
+
+        public void Dispose() => _map.Dispose();
     }
 
     /// <summary>Calls <see cref="IController.Initialize"/> on a registered controller.</summary>
